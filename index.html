@@ -138,6 +138,13 @@ tr.main.sel td { background: var(--accent-soft); }
 .tool .multilist input { width: auto; padding: 0; margin: 0; flex: none; }
 .multilist label { display: flex; gap: 8px; align-items: center; padding: 4px 2px; white-space: nowrap; cursor: pointer; }
 .check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+@media (min-width: 761px) and (min-height: 521px) {
+  #stickyTop { position: sticky; top: 0; z-index: 15; background: var(--bg); display: flex; flex-direction: column; gap: 10px; padding: 10px 0; margin: -10px 0; }
+  #tablewrap th { position: sticky; top: var(--stick, 0px); z-index: 5; background: var(--surface); box-shadow: inset 0 -1px 0 var(--line); }
+  #tablewrap.fits { overflow: visible; }
+  #tablewrap:not(.fits) { max-height: calc(100vh - var(--topH, 0px) - 120px); overflow: auto; }
+  #tablewrap:not(.fits) th { top: 0; }
+}
 [hidden] { display: none !important; }
 @media (min-width: 761px) {
   .wrap { max-width: 1760px; }
@@ -287,6 +294,7 @@ tr.main.sel td { background: var(--accent-soft); }
     <div class="row"><button class="btn" id="listClose" type="button">Close</button><span class="err" id="listErr" role="alert"></span></div>
   </section>
 
+  <div id="stickyTop">
   <section class="stats" id="stats" aria-label="Summary"></section>
 
   <section class="toolbar" id="toolbarSec" aria-label="Filters">
@@ -307,6 +315,7 @@ tr.main.sel td { background: var(--accent-soft); }
     </select></div>
     <span class="shown" id="shown"></span>
   </section>
+  </div>
 
   <div class="tablewrap" id="tablewrap">
     <table id="dataTable">
@@ -1362,6 +1371,15 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
       tb.append(tr);
     });
   }
+
+  /* ---------- keep filters and headings in view ---------- */
+  function placeSticky() {
+    var wrap = $('tablewrap'), bar = $('stickyTop').offsetHeight;
+    wrap.style.setProperty('--stick', bar + 'px');
+    wrap.style.setProperty('--topH', bar + 'px');
+    wrap.classList.toggle('fits', $('dataTable').offsetWidth <= wrap.clientWidth + 1);
+  }
+  if (window.ResizeObserver) { var ro = new ResizeObserver(placeSticky); ro.observe($('stickyTop')); ro.observe($('dataTable')); ro.observe($('tablewrap')); }
 
   /* ---------- loading ---------- */
   function load(manual) {
