@@ -139,7 +139,27 @@ tr.main.sel td { background: var(--accent-soft); }
 .multilist label { display: flex; gap: 8px; align-items: center; padding: 4px 2px; white-space: nowrap; cursor: pointer; }
 .check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 [hidden] { display: none !important; }
+@media (min-width: 761px) {
+  .wrap { max-width: 1760px; }
+  #dataTable { table-layout: auto; width: 100% !important; }
+  #dataTable col { width: auto !important; }
+  #dataTable th { white-space: normal; letter-spacing: 0; }
+  #dataTable th, #dataTable td { padding: 10px 8px; vertical-align: middle; overflow: visible; text-overflow: clip; white-space: nowrap; }
+  #dataTable td.wrap-text { white-space: normal; overflow-wrap: break-word; }
+  #dataTable td.first { min-width: 110px; }
+  #dataTable td.notes { min-width: 150px; }
+}
 @media (max-width: 1366px) and (min-width: 761px) {
+  #dataTable th, #dataTable td { padding: 8px 4px; }
+  #dataTable th { font-size: 10px; text-transform: none; }
+  #dataTable td { font-size: 12.5px; }
+  #dataTable .mono { font-size: 11.5px; }
+  #dataTable td.first { min-width: 90px; }
+  #dataTable td.notes { min-width: 90px; }
+  body { padding-left: 10px; padding-right: 10px; }
+  #dataTable .rowbtns { flex-direction: column; align-items: flex-end; }
+  #dataTable .badge { padding: 2px 6px; font-size: 11px; }
+  #dataTable .rowbtns { gap: 2px; }
   .dashgrid { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
   .chartcard { padding: 12px; }
 }
@@ -460,9 +480,8 @@ tr.main.sel td { background: var(--accent-soft); }
       var labelText = f.label + (f.required ? ' *' : '');
       g.append(h('div', { class: 'field' + (f.key === 'notes' ? ' wide' : '') }, h('label', { text: labelText, for: 'f_' + f.key }), field));
       if (f.key === 'location') {
-        var fl = h('select', { id: 'f_floor' }, h('option', { value: '', text: '\u2014' }));
-        ['Ground floor', '1st floor', '2nd floor', '3rd floor', '4th floor', '5th floor', '6th floor'].forEach(function (x) { fl.append(h('option', { value: x, text: x })); });
-        g.append(h('div', { class: 'field' }, h('label', { text: 'Floor', for: 'f_floor' }), fl));
+        var fl = h('input', { id: 'f_floor', type: 'text', list: 'floorList', autocomplete: 'off', placeholder: 'Pick or type, e.g. 5 or Basement' });
+        g.append(h('div', { class: 'field' }, h('label', { text: 'Floor', for: 'f_floor' }), fl, h('datalist', { id: 'floorList' })));
       }
     });
   }
@@ -817,7 +836,7 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
     var isEdit = !!editingRow;
     var missing = FIELDS.filter(function (f) { return f.required && !data[f.key]; }).map(function (f) { return f.label; });
     if (missing.length) { $('formErr').textContent = missing.join(', ') + (missing.length > 1 ? ' are required.' : ' is required.'); return; }
-    var floor = $('f_floor').value, was = isEdit && editingOrig ? editingOrig.location : null;
+    var floor = cleanFloor($('f_floor').value), was = isEdit && editingOrig ? editingOrig.location : null;
     var untouched = was != null && placeOf(was) === data.location && floorText(was) === floor;
     data.location = untouched ? was : joinLoc(data.location, floor);
     ['department', 'location', 'company'].forEach(function (k) { if (data[k] && !(k === 'location' && untouched)) data[k] = canonName(k, data[k]); });
@@ -1096,18 +1115,34 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
   /* ---------- floors, locations and duplicates ---------- */
   var NO_FLOOR = 'No floor';
   var FLOOR_WORDS = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6 };
+  var CUSTOM_FLOOR = /-\s*([^\-]+?)\s+floor\b/i; // a typed floor, e.g. "HQ-Basement floor"
+  function cap(v) { return v.charAt(0).toUpperCase() + v.slice(1); }
+  function ordinal(n) { return n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'); }
+  function cleanFloor(v) { // "5", "5th" and "5th floor" all become "5th floor"
+    var s = tidy(String(v || '').replace(/-/g, ' ')).replace(/\s*\bfloor\b/i, '').trim();
+    if (!s) return '';
+    var n = s.match(/^(\d+)\s*(st|nd|rd|th)?$/i);
+    if (n) return Number(n[1]) ? ordinal(Number(n[1])) + ' floor' : 'Ground floor';
+    return cap(s.toLowerCase()) + ' floor';
+  }
+  function floorNames() {
+    var found = rows.map(function (r) { return floorText(r.location); }).filter(Boolean);
+    return dedupeCI(['Ground floor', '1st floor', '2nd floor', '3rd floor', '4th floor'].concat(found));
+  }
   function floorOf(location) { // read from the location name, e.g. "HQ-2nd floor VIP" gives "2nd floor"
     var s = String(location || '').toLowerCase();
+    var own = s.match(CUSTOM_FLOOR);
+    if (own && !/^(ground|\d+\s*(st|nd|rd|th)?|first|second|third|fourth|fifth|sixth)$/.test(own[1].trim())) return cap(own[1].trim()) + ' floor';
     if (/\bground\b/.test(s)) return 'Ground floor';
     var m = s.match(/(\d+)\s*(?:st|nd|rd|th)[\s\-]*floor/), w = s.match(/(first|second|third|fourth|fifth|sixth)[\s\-]*floor/);
     var n = m ? Number(m[1]) : w ? FLOOR_WORDS[w[1]] : 0;
-    return n ? n + (['th', 'st', 'nd', 'rd'][n < 4 ? n : 0]) + ' floor' : NO_FLOOR;
+    return n ? ordinal(n) + ' floor' : NO_FLOOR;
   }
   var FLOOR_RE = /[\s\-]*(?:\bground(?:[\s\-]*floor)?\b|(?:\d+\s*(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth)[\s\-]*floor)/i;
   function placeOf(location) { // the location name without its floor: "HQ-2nd floor VIP" gives "HQ VIP"
     var s = String(location || '');
     if (floorOf(s) === NO_FLOOR) return tidy(s);
-    return tidy(s.replace(FLOOR_RE, '')).replace(/^HQ 2\b/i, 'HQ2');
+    return tidy(s.replace(CUSTOM_FLOOR.test(s) ? CUSTOM_FLOOR : FLOOR_RE, '')).replace(/^HQ 2\b/i, 'HQ2');
   }
   function joinLoc(place, floor) { // back to the single name the sheet stores
     if (!floor) return tidy(place);
@@ -1197,6 +1232,8 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
     return out;
   }
   function refreshDatalists() {
+    var fd = $('floorList'); fd.textContent = '';
+    floorNames().forEach(function (v) { fd.append(h('option', { value: v })); });
     Object.keys(DATALIST_FOR).forEach(function (key) {
       var el = $(DATALIST_FOR[key]); el.textContent = '';
       dedupeCI((key === 'location' ? places() : distinct(key)).concat((getExtras()[key] || []).map(key === 'location' ? placeOf : String))).forEach(function (v) { el.append(h('option', { value: v })); });
@@ -1308,7 +1345,7 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
           : MONO[f.key] ? h('span', { class: 'mono', text: v })
           : f.key === 'name' ? h('span', { class: 'pname', text: v })
           : v;
-        var cls = (f.key === 'name' ? 'first ' : '') + (f.key === 'engine' ? 'num ' : '') + (f.key === 'notes' ? 'wrap' : '');
+        var cls = (f.key === 'name' ? 'first ' : '') + (f.key === 'engine' ? 'num ' : '') + (f.key === 'notes' ? 'notes wrap-text' : /^(department|name|model|oldSerial|port|switch|company)$/.test(f.key) ? 'wrap-text' : '');
         tr.append(h('td', { class: cls.trim(), 'data-label': f.label, title: v || null }, content));
         if (f.key === 'location') tr.append(h('td', { 'data-label': 'Floor' }, floorText(r.location) || h('span', { class: 'dim', text: '—' })));
       });
