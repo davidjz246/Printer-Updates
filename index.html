@@ -145,6 +145,9 @@ tr.main.sel td { background: var(--accent-soft); }
   #tablewrap:not(.fits) { max-height: calc(100vh - var(--topH, 0px) - 120px); overflow: auto; }
   #tablewrap:not(.fits) th { top: 0; }
 }
+.btn.danger { background: var(--bad); border-color: var(--bad); color: var(--surface); }
+.btn:disabled { opacity: .5; cursor: default; }
+.dupbar { position: sticky; top: 0; z-index: 6; background: var(--surface); padding: 8px 0; }
 [hidden] { display: none !important; }
 @media (min-width: 761px) {
   .wrap { max-width: 1760px; }
@@ -900,7 +903,7 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
     if (item.type === 'printer') {
       var U = [['ip', 'IP address'], ['oldSerial', 'Old serial'], ['newSerial', 'New serial']];
       for (var u = 0; u < U.length; u++) {
-        var val = isPending(d) ? '' : dupKey(d[U[u][0]], U[u][0]);
+        var val = isPending(d) || item.wasDuplicate ? '' : dupKey(d[U[u][0]], U[u][0]);
         if (val && rows.some(function (r) { return !isPending(r) && dupKey(r[U[u][0]], U[u][0]) === val; })) return Promise.reject(plainErr('Cannot restore "' + (d.name || 'printer') + '": ' + U[u][1] + ' "' + d[U[u][0]] + '" is already used by another printer.'));
       }
       var before = countMatching(rows, d);
@@ -1192,19 +1195,71 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
     });
     return out;
   }
+  var dupSel = new Set(), dupBusy = false;
+  function selKey(r) { return r._row + '|' + FIELDS.map(function (f) { return r[f.key] || ''; }).join('|'); }
+  function selectedDups() { return rows.filter(function (r) { return dupSel.has(selKey(r)); }); }
   function renderDups() {
     var box = $('dupBody'), groups = duplicateGroups();
     box.textContent = '';
+    var listed = new Set();
+    groups.forEach(function (g) { g.rows.forEach(function (r) { listed.add(selKey(r)); }); });
+    dupSel.forEach(function (k) { if (!listed.has(k)) dupSel.delete(k); });
+    if (canWrite && groups.length) {
+      var n = dupSel.size;
+      var del = h('button', { class: 'btn danger', type: 'button', onclick: deleteSelected }, dupBusy ? 'Deleting\u2026' : 'Delete selected (' + n + ')');
+      var clr = h('button', { class: 'btn', type: 'button', onclick: function () { dupSel.clear(); renderDups(); } }, 'Clear selection');
+      del.disabled = dupBusy || !n; clr.disabled = dupBusy || !n;
+      box.append(h('div', { class: 'row dupbar' }, del, clr, h('span', { class: 'dim', text: 'Tick the printers you want to delete.' })));
+    }
     if (!groups.length) { box.append(h('p', { text: 'No duplicated old serial, new serial or IP.' })); return; }
     groups.forEach(function (g) {
       box.append(h('h3', { class: 'sh', text: g.label + ' "' + g.value + '" is used ' + g.rows.length + ' times' }));
       g.rows.forEach(function (r) {
-        box.append(h('div', { class: 'lrow' },
+        var pick = null;
+        if (canWrite) {
+          pick = h('input', { type: 'checkbox', 'aria-label': 'Select ' + (r.name || 'printer'), onchange: function () {
+            if (this.checked) dupSel.add(selKey(r)); else dupSel.delete(selKey(r));
+            renderDups();
+          } });
+          pick.checked = dupSel.has(selKey(r)); pick.disabled = dupBusy;
+        }
+        box.append(h('div', { class: 'lrow' }, pick,
           h('span', { class: 'lname', text: (r.name || '(no name)') + ' \u00b7 ' + (r.department || 'no department') + ' \u00b7 ' + (r.location || 'no location') }),
           h('span', { class: 'lmeta mono', text: 'Old: ' + (r.oldSerial || '\u2014') + ' | New: ' + (r.newSerial || '\u2014') + ' | IP: ' + (r.ip || '\u2014') }),
           canWrite ? h('button', { class: 'btn small', type: 'button', onclick: function () { openForm(r); } }, 'Edit') : null));
       });
     });
+  }
+
+  function deleteSelected() {
+    var chosen = selectedDups().sort(function (a, b) { return b._row - a._row; }); // bottom rows first, so the others do not move
+    if (!chosen.length || dupBusy) return;
+    var chosenKeys = new Set(chosen.map(selKey));
+    var allCopies = duplicateGroups().some(function (g) { return g.rows.every(function (r) { return chosenKeys.has(selKey(r)); }); });
+    var names = chosen.slice(0, 10).map(function (r) { return '\u2022 ' + (r.name || '(no name)') + ' \u2013 ' + (r.location || 'no location') + ' (row ' + r._row + ')'; });
+    if (chosen.length > 10) names.push('and ' + (chosen.length - 10) + ' more');
+    if (!confirm('Delete ' + chosen.length + ' printer(s) from the sheet?\n\n' + names.join('\n') + (allCopies ? '\n\nWarning: you selected EVERY copy of at least one duplicate, so none of them will be left.' : ''))) return;
+    dupBusy = true; renderDups();
+    var done = 0;
+    chosen.reduce(function (chain, record) {
+      return chain.then(function () {
+        return verifyUnchanged(record).then(function (fresh) {
+          var before = countMatching(fresh, record);
+          return postSafe({ action: 'delete', row: record._row }, function () { return fetchFresh().then(function (f) { return countMatching(f, record) < before; }); });
+        }).then(function (res) {
+          if (!res.ok) throw plainErr(res.error || 'Could not delete.');
+          var snap = {}; FIELDS.forEach(function (f) { snap[f.key] = record[f.key] || ''; });
+          var item = addTrash('printer', record.name || 'printer', snap);
+          var trash = getTrash(); trash.forEach(function (x) { if (x.id === item.id) x.wasDuplicate = true; }); setTrash(trash);
+          dupSel.delete(selKey(record)); done++;
+          toast('Deleted ' + done + ' of ' + chosen.length + '\u2026');
+        });
+      });
+    }, Promise.resolve()).then(function () {
+      toast(done + ' printer(s) deleted. To bring one back, open Safety.', null, null, 8000);
+    }).catch(function (e) {
+      toast(done + ' of ' + chosen.length + ' deleted, then stopped: ' + friendlyErr(e), null, null, 10000);
+    }).then(function () { dupBusy = false; dupSel.clear(); renderSafetyIfOpen(); lastLoadAt = 0; load(false); render(); });
   }
 
   /* ---------- filtering and render ---------- */
