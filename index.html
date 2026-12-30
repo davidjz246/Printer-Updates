@@ -132,6 +132,12 @@ tr.main.sel td { background: var(--accent-soft); }
 .hitem:last-child { border-bottom: 0; }
 .hhead { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; font-size: 13px; color: var(--muted); }
 .hnote { white-space: pre-wrap; overflow-wrap: anywhere; }
+.multi { position: relative; }
+.multi summary { cursor: pointer; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.multilist { position: absolute; z-index: 20; left: 0; min-width: 100%; max-height: 300px; overflow: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.tool .multilist input { width: auto; padding: 0; margin: 0; flex: none; }
+.multilist label { display: flex; gap: 8px; align-items: center; padding: 4px 2px; white-space: nowrap; cursor: pointer; }
+.check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 [hidden] { display: none !important; }
 @media (max-width: 1366px) and (min-width: 761px) {
   .dashgrid { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
@@ -174,6 +180,7 @@ tr.main.sel td { background: var(--accent-soft); }
       <button class="btn" id="btnSafety" type="button" hidden>Safety</button>
       <button class="btn" id="btnLists" type="button" hidden>Manage lists</button>
       <button class="btn" id="btnView" type="button">Dashboard</button>
+      <button class="btn" id="btnDups" type="button">Duplicated</button>
       <button class="btn" id="btnInstall" type="button">Add to phone</button>
       <button class="btn primary" id="btnRefresh" type="button">Refresh</button>
       <button class="btn" id="btnCopy" type="button">Copy table</button>
@@ -265,7 +272,8 @@ tr.main.sel td { background: var(--accent-soft); }
   <section class="toolbar" id="toolbarSec" aria-label="Filters">
     <div class="tool grow"><input type="search" id="q" placeholder="Search any column…" aria-label="Search printers"></div>
     <div class="tool"><select id="fDept" aria-label="Filter by department"></select></div>
-    <div class="tool"><select id="fLoc" aria-label="Filter by location"></select></div>
+    <div class="tool"><select id="fFloor" aria-label="Filter by floor"></select></div>
+    <div class="tool"><details class="multi" id="fLoc"><summary id="fLocSum">All locations</summary><div class="multilist"><button class="btn small" type="button" id="fLocClear">Clear selection</button><div id="fLocOpts"></div></div></details></div>
     <div class="tool"><select id="fCompany" aria-label="Filter by company"></select></div>
     <div class="tool"><select id="fStatus" aria-label="Filter by status"></select></div>
     <div class="tool"><select id="sort" aria-label="Sort by">
@@ -289,6 +297,11 @@ tr.main.sel td { background: var(--accent-soft); }
   </div>
   <div class="empty" id="empty" hidden></div>
   <p class="foot" id="footNote">Source: your published sheet (CSV). To change what is shown, change the sheet. Google can take a few minutes to publish edits.</p>
+
+  <section class="panel" id="dupPanel" hidden aria-label="Duplicated items">
+    <h2>Duplicated items</h2>
+    <div id="dupBody"></div>
+  </section>
 
   <section class="panel dash" id="dashboard" hidden aria-label="Dashboard">
     <div class="dash-top">
@@ -391,22 +404,26 @@ tr.main.sel td { background: var(--accent-soft); }
   function svg(markup) { var s = document.createElement('span'); s.innerHTML = markup; return s.firstElementChild; }
 
   var rows = [], headers = [], note = '', loadedAt = null;
-  var state = { q: '', dept: '', loc: '', company: '', status: '', sort: 'sheet', view: 'register' };
+  var state = { q: '', dept: '', floor: '', locs: [], company: '', status: '', sort: 'sheet', view: 'register' };
   var PALETTE = ['#0a6ea8', '#b3261e', '#8f5200', '#2e7d32', '#6a4c93', '#546e7a', '#c2185b', '#00838f'];
 
   function setView(v) {
     state.view = v;
     var dashOn = v === 'dashboard';
+    var dupOn = v === 'duplicates', away = dashOn || dupOn;
     $('btnView').textContent = dashOn ? 'Printer list' : 'Dashboard';
+    $('btnDups').classList.toggle('primary', dupOn);
+    $('dupPanel').hidden = !dupOn;
     $('dashboard').hidden = !dashOn;
-    $('stats').hidden = dashOn;
-    $('toolbarSec').hidden = dashOn;
-    $('tablewrap').hidden = dashOn;
-    $('footNote').hidden = dashOn;
-    if (dashOn) { $('empty').hidden = true; closeForm(); $('listsPanel').hidden = true; $('issuePanel').hidden = true; curRow = null; $('safetyPanel').hidden = true; }
+    $('stats').hidden = away;
+    $('toolbarSec').hidden = away;
+    $('tablewrap').hidden = away;
+    $('footNote').hidden = away;
+    if (away) { $('empty').hidden = true; closeForm(); $('listsPanel').hidden = true; $('issuePanel').hidden = true; curRow = null; $('safetyPanel').hidden = true; }
     render();
   }
-  $('btnView').addEventListener('click', function () { setView(state.view === 'register' ? 'dashboard' : 'register'); });
+  $('btnView').addEventListener('click', function () { setView(state.view === 'dashboard' ? 'register' : 'dashboard'); });
+  $('btnDups').addEventListener('click', function () { setView(state.view === 'duplicates' ? 'register' : 'duplicates'); });
   /* View-only mode: open the page with ?view=readonly (used for the public CV link).
      Hides every add / edit / delete control and blocks all writes from this page. */
   var READ_ONLY = /[?&](view=readonly|readonly)(&|=|$)/i.test(location.search);
@@ -427,6 +444,7 @@ tr.main.sel td { background: var(--accent-soft); }
   /* ---------- add / edit form ---------- */
   function buildForm() {
     var g = $('formgrid'); g.textContent = '';
+    g.append(h('div', { class: 'field wide' }, h('label', { class: 'check' }, h('input', { id: 'f_isNew', type: 'checkbox', style: 'width:auto', onchange: function () { var o = $('f_oldSerial'); if (this.checked) { o.dataset.prev = o.value; o.value = NEW_MARK; } else if (isNewMark(o.value)) o.value = o.dataset.prev || ''; o.readOnly = this.checked; saveDraft(); } }), 'New printer (skip the duplicate check until New serial and IP are filled)')));
     FIELDS.forEach(function (f) {
       var field;
       if (f.key === 'status') {
@@ -441,6 +459,11 @@ tr.main.sel td { background: var(--accent-soft); }
       }
       var labelText = f.label + (f.required ? ' *' : '');
       g.append(h('div', { class: 'field' + (f.key === 'notes' ? ' wide' : '') }, h('label', { text: labelText, for: 'f_' + f.key }), field));
+      if (f.key === 'location') {
+        var fl = h('select', { id: 'f_floor' }, h('option', { value: '', text: '\u2014' }));
+        ['Ground floor', '1st floor', '2nd floor', '3rd floor', '4th floor', '5th floor', '6th floor'].forEach(function (x) { fl.append(h('option', { value: x, text: x })); });
+        g.append(h('div', { class: 'field' }, h('label', { text: 'Floor', for: 'f_floor' }), fl));
+      }
     });
   }
   function openForm(record) {
@@ -450,6 +473,9 @@ tr.main.sel td { background: var(--accent-soft); }
     $('editTitle').textContent = record ? 'Edit printer' : 'Add printer';
     $('btnSave').textContent = record ? 'Update printer' : 'Save';
     FIELDS.forEach(function (f) { $('f_' + f.key).value = record ? (record[f.key] || '') : ''; });
+    syncNewBox();
+    $('f_location').value = record ? placeOf(record.location) : '';
+    $('f_floor').value = record ? floorText(record.location) : '';
     $('editPanel').hidden = false;
     $('editPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
@@ -465,6 +491,7 @@ tr.main.sel td { background: var(--accent-soft); }
     if (editingRow) return; // drafts are for new printers only
     var data = {}, any = false;
     FIELDS.forEach(function (f) { var v = $('f_' + f.key).value; data[f.key] = v; if (v.trim()) any = true; });
+    data.floor = $('f_floor').value;
     try {
       if (any) localStorage.setItem(DRAFT_KEY, JSON.stringify({ data: data, savedAt: Date.now() }));
       else localStorage.removeItem(DRAFT_KEY);
@@ -477,6 +504,8 @@ tr.main.sel td { background: var(--accent-soft); }
     if (!d || !d.data) return;
     openForm(null);
     FIELDS.forEach(function (f) { $('f_' + f.key).value = d.data[f.key] || ''; });
+    syncNewBox();
+    $('f_floor').value = d.data.floor || '';
     var when = d.savedAt ? new Date(d.savedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
     $('formErr').textContent = '';
     toast('Unsaved draft restored' + (when ? ' (from ' + when + ')' : '') + '. Press Save to send it to the sheet.');
@@ -492,10 +521,15 @@ tr.main.sel td { background: var(--accent-soft); }
   $('btnCancel').addEventListener('click', function () { if (!editingRow) clearDraft(); closeForm(); });
 
   /* ---------- duplicate keys and list names ---------- */
-  var IGNORE_DUP = { '': 1, na: 1, nan: 1, none: 1, nil: 1, unknown: 1, tbd: 1 };
-  function dupKey(v) { // case, spaces, dashes and colons ignored: "ABC-123" equals "abc 123"
-    var k = String(v == null ? '' : v).toLowerCase().replace(/[\s\-_:.\/]/g, '');
-    return IGNORE_DUP[k] ? '' : k;
+  var NEW_MARK = 'New printer';
+  function isNewMark(v) { return /^\s*new\s*print(er)?\s*$/i.test(String(v || '')); }
+  function syncNewBox() { var on = isNewMark($('f_oldSerial').value); delete $('f_oldSerial').dataset.prev; $('f_isNew').checked = on; $('f_oldSerial').readOnly = on; }
+  function isPending(r) { return isNewMark(r.oldSerial) && (!dupKey(r.newSerial) || !dupKey(r.ip, 'ip')); }
+  var IGNORE_DUP = { pending: 1, newprinter: 1, newprint: 1, usb: 1, spare: 1, '': 1, na: 1, nan: 1, none: 1, nil: 1, unknown: 1, tbd: 1 };
+  function dupKey(v, field) { // IP keeps its dots; for serials case, spaces, dashes and colons ignored: "ABC-123" equals "abc 123"
+    var s = String(v == null ? '' : v).toLowerCase(), plain = s.replace(/[\s\-_:.\/]/g, '');
+    if (IGNORE_DUP[plain]) return '';
+    return field === 'ip' ? s.replace(/\s/g, '') : plain;
   }
   function nameKey(v) { return String(v == null ? '' : v).trim().replace(/\s+/g, ' ').toLowerCase(); }
   function tidy(v) { return String(v == null ? '' : v).trim().replace(/\s+/g, ' '); }
@@ -622,7 +656,8 @@ tr.main.sel td { background: var(--accent-soft); }
 
   /* ---------- issue tracker ---------- */
   var issues = [], issuesState = 'idle', issuesMsg = '';
-  function printerKey(r) { return dupKey(r.newSerial) || dupKey(r.oldSerial) || dupKey(r.ip) || ('name:' + nameKey(r.name)); }
+  function historyKey(v) { var k = String(v || '').toLowerCase().replace(/[\s\-_:.\/]/g, ''); return { na: 1, nan: 1, none: 1, nil: 1, unknown: 1, tbd: 1 }[k] ? '' : k; }
+  function printerKey(r) { return historyKey(r.newSerial) || historyKey(r.oldSerial) || historyKey(r.ip) || ('name:' + nameKey(r.name)); }
   function issueMatches(i, r) { return i.key ? i.key === printerKey(r) : nameKey(i.printerName) === nameKey(r.name); }
   function issueCount(r) { var n = 0; issues.forEach(function (i) { if (issueMatches(i, r)) n++; }); return n; }
   function topIssues() {
@@ -782,16 +817,19 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
     var isEdit = !!editingRow;
     var missing = FIELDS.filter(function (f) { return f.required && !data[f.key]; }).map(function (f) { return f.label; });
     if (missing.length) { $('formErr').textContent = missing.join(', ') + (missing.length > 1 ? ' are required.' : ' is required.'); return; }
-    ['department', 'location', 'company'].forEach(function (k) { if (data[k]) data[k] = canonName(k, data[k]); });
+    var floor = $('f_floor').value, was = isEdit && editingOrig ? editingOrig.location : null;
+    var untouched = was != null && placeOf(was) === data.location && floorText(was) === floor;
+    data.location = untouched ? was : joinLoc(data.location, floor);
+    ['department', 'location', 'company'].forEach(function (k) { if (data[k] && !(k === 'location' && untouched)) data[k] = canonName(k, data[k]); });
     var UNIQUE_FIELDS = [{ key: 'ip', label: 'IP address' }, { key: 'oldSerial', label: 'Old serial' }, { key: 'newSerial', label: 'New serial' }];
     for (var u = 0; u < UNIQUE_FIELDS.length; u++) {
       var uf = UNIQUE_FIELDS[u];
-      var val = dupKey(data[uf.key]);
-      if (!val) continue;
+      var val = dupKey(data[uf.key], uf.key);
+      if (!val || isPending(data)) continue;
       var dupRow = null;
       for (var i = 0; i < rows.length; i++) {
         if (isEdit && rows[i]._row === editingRow) continue;
-        if (dupKey(rows[i][uf.key]) === val) { dupRow = rows[i]; break; }
+        if (!isPending(rows[i]) && dupKey(rows[i][uf.key], uf.key) === val) { dupRow = rows[i]; break; }
       }
       if (dupRow) {
         $('formErr').textContent = uf.label + ' "' + data[uf.key] + '" is already used by "' + (dupRow.name || dupRow.department || 'another printer') + '" (' + (dupRow.department || 'no department') + '). It must be unique.';
@@ -834,8 +872,8 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
     if (item.type === 'printer') {
       var U = [['ip', 'IP address'], ['oldSerial', 'Old serial'], ['newSerial', 'New serial']];
       for (var u = 0; u < U.length; u++) {
-        var val = dupKey(d[U[u][0]]);
-        if (val && rows.some(function (r) { return dupKey(r[U[u][0]]) === val; })) return Promise.reject(plainErr('Cannot restore "' + (d.name || 'printer') + '": ' + U[u][1] + ' "' + d[U[u][0]] + '" is already used by another printer.'));
+        var val = isPending(d) ? '' : dupKey(d[U[u][0]], U[u][0]);
+        if (val && rows.some(function (r) { return !isPending(r) && dupKey(r[U[u][0]], U[u][0]) === val; })) return Promise.reject(plainErr('Cannot restore "' + (d.name || 'printer') + '": ' + U[u][1] + ' "' + d[U[u][0]] + '" is already used by another printer.'));
       }
       var before = countMatching(rows, d);
       return postSafe({ action: 'add', data: d }, function () { return fetchFresh().then(function (f) { return countMatching(f, d) > before; }); })
@@ -873,7 +911,7 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
     function nm(r) { return (r.name || '(no name)') + ' (row ' + r._row + ')'; }
     [['ip', 'IP address'], ['oldSerial', 'Old serial'], ['newSerial', 'New serial']].forEach(function (u) {
       var m = {};
-      rows.forEach(function (r) { var k = dupKey(r[u[0]]); if (k) (m[k] = m[k] || []).push(r); });
+      rows.forEach(function (r) { var k = dupKey(r[u[0]], u[0]); if (k && !isPending(r)) (m[k] = m[k] || []).push(r); });
       Object.keys(m).forEach(function (k) { if (m[k].length > 1) out.push(u[1] + ' "' + m[k][0][u[0]] + '" is used by ' + m[k].map(nm).join(' and ')); });
     });
     var okStatus = STATUS_OPTIONS.map(function (x) { return x.toLowerCase(); });
@@ -1055,12 +1093,83 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
     rows = list;
   }
 
+  /* ---------- floors, locations and duplicates ---------- */
+  var NO_FLOOR = 'No floor';
+  var FLOOR_WORDS = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6 };
+  function floorOf(location) { // read from the location name, e.g. "HQ-2nd floor VIP" gives "2nd floor"
+    var s = String(location || '').toLowerCase();
+    if (/\bground\b/.test(s)) return 'Ground floor';
+    var m = s.match(/(\d+)\s*(?:st|nd|rd|th)[\s\-]*floor/), w = s.match(/(first|second|third|fourth|fifth|sixth)[\s\-]*floor/);
+    var n = m ? Number(m[1]) : w ? FLOOR_WORDS[w[1]] : 0;
+    return n ? n + (['th', 'st', 'nd', 'rd'][n < 4 ? n : 0]) + ' floor' : NO_FLOOR;
+  }
+  var FLOOR_RE = /[\s\-]*(?:\bground(?:[\s\-]*floor)?\b|(?:\d+\s*(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth)[\s\-]*floor)/i;
+  function placeOf(location) { // the location name without its floor: "HQ-2nd floor VIP" gives "HQ VIP"
+    var s = String(location || '');
+    if (floorOf(s) === NO_FLOOR) return tidy(s);
+    return tidy(s.replace(FLOOR_RE, '')).replace(/^HQ 2\b/i, 'HQ2');
+  }
+  function joinLoc(place, floor) { // back to the single name the sheet stores
+    if (!floor) return tidy(place);
+    var p = placeOf(place), m = p.match(/^(.*?)(\s+(?:VIP|garden))$/i);
+    return (m ? m[1] : p) + '-' + floor + (m ? m[2] : '');
+  }
+  function places() { return dedupeCI(rows.map(function (r) { return placeOf(r.location); }).filter(Boolean)).sort(function (a, b) { return a.localeCompare(b, undefined, { numeric: true }); }); }
+  function floorText(location) { var f = floorOf(location); return f === NO_FLOOR ? '' : f; }
+  function renderLocFilter() {
+    var all = places(), box = $('fLocOpts');
+    state.locs = state.locs.filter(function (v) { return all.indexOf(v) >= 0; });
+    var shown = all.filter(function (v) { return !state.floor || rows.some(function (r) { return placeOf(r.location).toLowerCase() === v.toLowerCase() && floorOf(r.location) === state.floor; }); });
+    box.textContent = '';
+    shown.forEach(function (v) {
+      var c = h('input', { type: 'checkbox', onchange: function () {
+        if (this.checked) state.locs.push(v); else state.locs = state.locs.filter(function (x) { return x !== v; });
+        render();
+      } });
+      c.checked = state.locs.indexOf(v) >= 0;
+      box.append(h('label', {}, c, v));
+    });
+    var n = state.locs.length;
+    $('fLocSum').textContent = !n ? 'All locations' : n === 1 ? state.locs[0] : n + ' locations selected';
+  }
+  $('fFloor').addEventListener('change', function () { state.floor = this.value; state.locs = []; render(); });
+  $('fLocClear').addEventListener('click', function () { state.locs = []; render(); });
+  document.addEventListener('click', function (e) { if (!e.target.isConnected) return; if (!$('fLoc').contains(e.target)) $('fLoc').open = false; });
+
+  function duplicateGroups() {
+    var out = [];
+    [['oldSerial', 'Old serial'], ['newSerial', 'New serial'], ['ip', 'IP']].forEach(function (u) {
+      var m = new Map();
+      rows.forEach(function (r) {
+        var k = dupKey(r[u[0]], u[0]); if (!k || isPending(r)) return;
+        if (!m.has(k)) m.set(k, []); m.get(k).push(r);
+      });
+      m.forEach(function (list) { if (list.length > 1) out.push({ label: u[1], value: list[0][u[0]], rows: list }); });
+    });
+    return out;
+  }
+  function renderDups() {
+    var box = $('dupBody'), groups = duplicateGroups();
+    box.textContent = '';
+    if (!groups.length) { box.append(h('p', { text: 'No duplicated old serial, new serial or IP.' })); return; }
+    groups.forEach(function (g) {
+      box.append(h('h3', { class: 'sh', text: g.label + ' "' + g.value + '" is used ' + g.rows.length + ' times' }));
+      g.rows.forEach(function (r) {
+        box.append(h('div', { class: 'lrow' },
+          h('span', { class: 'lname', text: (r.name || '(no name)') + ' \u00b7 ' + (r.department || 'no department') + ' \u00b7 ' + (r.location || 'no location') }),
+          h('span', { class: 'lmeta mono', text: 'Old: ' + (r.oldSerial || '\u2014') + ' | New: ' + (r.newSerial || '\u2014') + ' | IP: ' + (r.ip || '\u2014') }),
+          canWrite ? h('button', { class: 'btn small', type: 'button', onclick: function () { openForm(r); } }, 'Edit') : null));
+      });
+    });
+  }
+
   /* ---------- filtering and render ---------- */
   function visibleRows() {
     var q = state.q.trim().toLowerCase();
     var list = rows.filter(function (r) {
       if (state.dept && r.department !== state.dept) return false;
-      if (state.loc && r.location !== state.loc) return false;
+      if (state.locs.length && !state.locs.some(function (v) { return v.toLowerCase() === placeOf(r.location).toLowerCase(); })) return false;
+      if (state.floor && floorOf(r.location) !== state.floor) return false;
       if (state.company && r.company !== state.company) return false;
       if (state.status && r.status !== state.status) return false;
       return !q || FIELDS.some(function (f) { return String(r[f.key]).toLowerCase().indexOf(q) >= 0; });
@@ -1090,7 +1199,7 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
   function refreshDatalists() {
     Object.keys(DATALIST_FOR).forEach(function (key) {
       var el = $(DATALIST_FOR[key]); el.textContent = '';
-      dedupeCI(distinct(key).concat((getExtras()[key] || []))).forEach(function (v) { el.append(h('option', { value: v })); });
+      dedupeCI((key === 'location' ? places() : distinct(key)).concat((getExtras()[key] || []).map(key === 'location' ? placeOf : String))).forEach(function (v) { el.append(h('option', { value: v })); });
     });
   }
   function distinct(key) {
@@ -1099,7 +1208,7 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
   function countBy(key, limit) {
     var m = {};
     rows.forEach(function (r) {
-      var v = String(r[key] || '').trim();
+      var v = String((key === 'location' ? placeOf(r[key]) : r[key]) || '').trim();
       if (!v || v.toLowerCase() === 'na') v = 'Unspecified';
       m[v] = (m[v] || 0) + 1;
     });
@@ -1154,24 +1263,29 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
   }
   function render() {
     refreshDatalists();
+    var dupCount = duplicateGroups().length;
+    $('btnDups').textContent = 'Duplicated' + (dupCount ? ' (' + dupCount + ')' : '');
     if (!$('listsPanel').hidden) renderLists();
+    if (state.view === 'duplicates') { renderDups(); return; }
     if (state.view === 'dashboard') { renderDashboard(); return; }
     var st = $('stats'); st.textContent = '';
-    [['Printers', rows.length], ['Departments', distinct('department').length], ['Locations', distinct('location').length], ['Companies', distinct('company').length]].forEach(function (s) {
+    [['Printers', rows.length], ['Departments', distinct('department').length], ['Locations', places().length], ['Companies', distinct('company').length]].forEach(function (s) {
       st.append(h('div', { class: 'stat' }, h('b', { text: s[1] }), h('span', { text: s[0] })));
     });
     state.dept = fillSelect('fDept', distinct('department'), state.dept, 'All departments');
-    state.loc = fillSelect('fLoc', distinct('location'), state.loc, 'All locations');
+    var floors = Array.from(new Set(distinct('location').map(floorOf))).sort(function (a, b) { return (a === NO_FLOOR) - (b === NO_FLOOR) || (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0); });
+    state.floor = fillSelect('fFloor', floors, state.floor, 'All floors');
+    renderLocFilter();
     state.company = fillSelect('fCompany', distinct('company'), state.company, 'All companies');
     state.status = fillSelect('fStatus', distinct('status'), state.status, 'All statuses');
     $('sort').value = state.sort;
     var cg = $('colgroup'); cg.textContent = ''; var totalW = 0;
-    FIELDS.forEach(function (f) { var w = COLWIDTH[f.key] || 90; totalW += w; cg.append(h('col', { style: 'width:' + w + 'px' })); });
+    FIELDS.forEach(function (f) { var w = COLWIDTH[f.key] || 90; totalW += w; cg.append(h('col', { style: 'width:' + w + 'px' })); if (f.key === 'location') { totalW += 90; cg.append(h('col', { style: 'width:90px' })); } });
     if (canWrite) { totalW += ISSUES_WIDTH; cg.append(h('col', { style: 'width:' + ISSUES_WIDTH + 'px' })); }
     if (canWrite) { totalW += ACTIONS_WIDTH; cg.append(h('col', { style: 'width:' + ACTIONS_WIDTH + 'px' })); }
     $('dataTable').style.width = totalW + 'px';
     var hr = $('headRow'); hr.textContent = '';
-    FIELDS.forEach(function (f) { hr.append(h('th', { text: f.label })); });
+    FIELDS.forEach(function (f) { hr.append(h('th', { text: f.label })); if (f.key === 'location') hr.append(h('th', { text: 'Floor' })); });
     if (canWrite) hr.append(h('th', { text: 'Issues' }));
     if (canWrite) hr.append(h('th', { text: 'Actions' }));
     var list = visibleRows(), tb = $('tbody'), empty = $('empty');
@@ -1180,14 +1294,14 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
     if (rows.length && !list.length) {
       empty.hidden = false;
       empty.append(h('strong', { text: 'No printers match these filters.' }),
-        h('button', { class: 'btn small', type: 'button', onclick: function () { state.q = ''; state.dept = ''; state.loc = ''; state.company = ''; state.status = ''; $('q').value = ''; render(); } }, 'Clear filters'));
+        h('button', { class: 'btn small', type: 'button', onclick: function () { state.q = ''; state.dept = ''; state.floor = ''; state.locs = []; state.company = ''; state.status = ''; $('q').value = ''; render(); } }, 'Clear filters'));
       return;
     }
     list.forEach(function (r) {
       var tr = h('tr', { class: 'main' + (canWrite ? ' clickable' : '') + (String(r._row) === String(curRow) && !$('issuePanel').hidden ? ' sel' : '') });
       if (canWrite) tr.addEventListener('click', function (ev) { if (ev.target.closest('button, a, input, select')) return; openIssues(r); });
       FIELDS.forEach(function (f) {
-        var v = r[f.key];
+        var v = f.key === 'location' ? placeOf(r.location) : r[f.key];
         var content = !v ? h('span', { class: 'dim', text: '—' })
           : f.key === 'status' ? h('span', { class: 'badge ' + (STATUS_CLASS[v.toLowerCase()] || ''), text: v })
           : f.key === 'notes' ? h('span', { class: 'notestext', text: v })
@@ -1196,6 +1310,7 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
           : v;
         var cls = (f.key === 'name' ? 'first ' : '') + (f.key === 'engine' ? 'num ' : '') + (f.key === 'notes' ? 'wrap' : '');
         tr.append(h('td', { class: cls.trim(), 'data-label': f.label, title: v || null }, content));
+        if (f.key === 'location') tr.append(h('td', { 'data-label': 'Floor' }, floorText(r.location) || h('span', { class: 'dim', text: '—' })));
       });
       if (canWrite) {
         var ic = issueCount(r);
@@ -1320,7 +1435,6 @@ var idata = { date: $('issDate').value || todayStr(), key: printerKey(pr), print
 
   $('q').addEventListener('input', function (e) { state.q = e.target.value; render(); });
   $('fDept').addEventListener('change', function (e) { state.dept = e.target.value; render(); });
-  $('fLoc').addEventListener('change', function (e) { state.loc = e.target.value; render(); });
   $('fCompany').addEventListener('change', function (e) { state.company = e.target.value; render(); });
   $('fStatus').addEventListener('change', function (e) { state.status = e.target.value; render(); });
   $('sort').addEventListener('change', function (e) { state.sort = e.target.value; render(); });
